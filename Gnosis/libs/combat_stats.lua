@@ -75,13 +75,22 @@ local function spell_label(spell_type, spell_id)
     return (nm:gsub(' ', '_'):gsub("'", ''):gsub(':', ''))
 end
 
+local _cs_party_cache, _cs_party_t = nil, -1
+local function cs_party()
+    local now = os.clock()
+    if _cs_party_cache and (now - _cs_party_t) < 0.5 then return _cs_party_cache end
+    _cs_party_cache = windower.ffxi.get_party()
+    _cs_party_t = now
+    return _cs_party_cache
+end
+
 local function classify(id)
     local mob = windower.ffxi.get_mob_by_id(id)
     if not mob then return nil end
     if ff_entity_class_observe then ff_entity_class_observe(id, mob) end
     local cls = ff_entity_class_get_cached and ff_entity_class_get_cached(id) or nil
     local typ, owner_name
-    local pt = windower.ffxi.get_party()
+    local pt = cs_party()
     if pt then
         for k, v in pairs(pt) do
             if type(v) == 'table' and v.mob and v.mob.id == mob.id then

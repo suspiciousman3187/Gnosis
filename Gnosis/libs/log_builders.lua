@@ -1,4 +1,20 @@
 
+local CAT3_ABILITY_MSGS = {
+    [100] = true, [110] = true, [317] = true, [379] = true,
+    [522] = true, [736] = true, [746] = true, [802] = true, [803] = true,
+}
+
+local function ff_cat3_is_ability(msg)
+    if not msg then return false end
+    local am = res.action_messages and res.action_messages[msg]
+    local en = am and am.en
+    if en then
+        if en:find('${weapon_skill}', 1, true) then return false end
+        if en:find('${ability}', 1, true) then return true end
+    end
+    return CAT3_ABILITY_MSGS[msg] or false
+end
+
 function ff_parse_buff_list_packet(data)
     local out = {}
     if not data or #data < 0xC8 then return out end
@@ -48,40 +64,52 @@ function ff_log_buff_event(buff_log, dedupe_state, run_start_time, opts)
     return true
 end
 
-function ff_resolve_action_name_type(act, actor_name, party_jobs)
-    local aname = 'Unknown'
-    local atype =
-        (act.category == 1  and 'auto')   or
-        (act.category == 2  and 'ranged') or
-        (act.category == 3  and 'ws')     or
-        (act.category == 4  and 'spell')  or
-        (act.category == 8  and 'spell')  or
-        (act.category == 6  and 'ja')     or
-        (act.category == 13 and 'ja')     or
-        (act.category == 14 and 'ja')     or
-        (act.category == 15 and 'ja')     or
-        'ws'
+local FF_MOB_ABILITY_NAMES = {
+    [2877] = 'Depth Charge',
+    [3078] = 'Static Prison',
+    [4032] = 'Amplification',
+    [4033] = 'Boiling Point',
+    [4034] = 'Xenoglossia',
+    [4042] = 'Depth Charge',
+    [4043] = 'Blowhole Blast',
+}
 
-    if act.category == 1 then
-        aname = 'Auto Attack'
-    elseif act.category == 2 then
-        aname = 'Ranged Attack'
-    elseif act.category == 3 then
-        local first_target = act.targets and act.targets[1]
-        local first_action = first_target and first_target.actions and first_target.actions[1]
-        local msg = first_action and first_action.message
-        local is_ws_msg = msg == 185 or msg == 187 or msg == 197 or msg == 188
-        if is_ws_msg then
-            local ws = res.weapon_skills[act.param]
-            aname = ff_loc_name(ws, 'WS')
+local function ff_mob_ability_name(param)
+    local r = res.monster_abilities and res.monster_abilities[param]
+    if r then return ff_loc_name(r, nil) end
+    return FF_MOB_ABILITY_NAMES[param] or 'TP Move'
+end
+
+local function ff_actor_is_enemy(actor_id, actor_name, party_jobs)
+    if actor_name and party_jobs and party_jobs[actor_name] then return false end
+    if not actor_id then return false end
+    local m = windower.ffxi.get_mob_by_id(actor_id)
+    return m ~= nil and m.spawn_type ~= nil and m.spawn_type ~= 1
+end
+
+function ff_resolve_action_name_type(act, actor_name, party_jobs)
+    local cat = act.category
+    local param = act.param
+    local first_target = act.targets and act.targets[1]
+    local first_action = first_target and first_target.actions and first_target.actions[1]
+    local msg = first_action and first_action.message
+    local aname, atype = 'Unknown', 'ws'
+
+    if cat == 1 then
+        return 'Auto Attack', 'auto'
+    elseif cat == 2 then
+        return 'Ranged Attack', 'ranged'
+    elseif cat == 3 then
+        if ff_actor_is_enemy(act.actor_id, actor_name, party_jobs) then
+            aname = ff_mob_ability_name(param); atype = 'mob_ability'
+        elseif ff_cat3_is_ability(msg) then
+            aname = ff_loc_name(res.job_abilities[param], 'JA'); atype = 'ja'
         else
-            local ja = res.job_abilities[act.param]
-            aname = ff_loc_name(ja, 'JA')
-            atype = 'ja'
+            aname = ff_loc_name(res.weapon_skills[param], 'WS'); atype = 'ws'
         end
-    elseif act.category == 4 or act.category == 8 then
-        local sp = res.spells[act.param]
-        aname = ff_loc_name(sp, 'Spell')
+    elseif cat == 4 or cat == 8 then
+        local sp = res.spells[param]
+        aname = ff_loc_name(sp, 'Spell'); atype = 'spell'
         if sp then
             local sk = sp.skill and res.skills and res.skills[sp.skill]
             local sk_en = ff_loc_name_en(sk, '')
@@ -90,19 +118,20 @@ function ff_resolve_action_name_type(act, actor_name, party_jobs)
                 atype = 'enfeeb'
             end
         end
-    elseif act.category == 6 then
-        local ja = res.job_abilities[act.param]
-        aname = ff_loc_name(ja, 'JA')
-    elseif act.category == 11 then
-        local ma = res.monster_abilities and res.monster_abilities[act.param]
-        aname = ff_loc_name(ma, 'TP Move')
-    elseif act.category == 13 then
-        local ma = res.monster_abilities and res.monster_abilities[act.param]
-        local ja = res.job_abilities and res.job_abilities[act.param]
-        aname = (ma and ff_loc_name(ma, nil)) or ff_loc_name(ja, 'Pet Ability')
-    elseif act.category == 14 or act.category == 15 then
-        local ja = res.job_abilities and res.job_abilities[act.param]
-        aname = ff_loc_name(ja, 'Ability')
+    elseif cat == 6 or cat == 14 or cat == 15 then
+        local ja = res.job_abilities and res.job_abilities[param]
+        if ja then
+            aname = ff_loc_name(ja, 'JA'); atype = 'ja'
+        else
+            aname = ff_mob_ability_name(param); atype = 'mob_ability'
+        end
+    elseif cat == 11 then
+        aname = ff_mob_ability_name(param); atype = 'mob_ability'
+    elseif cat == 13 then
+        local ja = res.job_abilities and res.job_abilities[param]
+        aname = (ja and ff_loc_name(ja, nil)) or ff_mob_ability_name(param)
+        if aname == 'TP Move' then aname = 'Pet Ability' end
+        atype = 'ja'
     end
 
     return aname, atype
@@ -195,6 +224,183 @@ local function build_party_pet_map(party_jobs)
     return pets
 end
 
+-- Shared packet-driven pet->owner mapper (Pet Info 0x067 / Pet Status 0x068).
+-- Writes pet_id -> owner NAME into pet_ids, and the generic pet mob name into
+-- pet_names (for anonymization). Owner must be a PC (is_npc == false) so a mob's
+-- own pet / charmed add is never attributed to a player. Covers EXTERNAL pets the
+-- get_party() scan in build_party_pet_map can't reach.
+function ff_map_pet_owner(pet_ids, pet_names, pet_id, pet_index, owner_id, owner_index, pet_name)
+    if not pet_ids then return end
+    if (not pet_id or pet_id == 0) and pet_index and pet_index ~= 0 then
+        local pm = windower.ffxi.get_mob_by_index(pet_index)
+        if pm and pm.id and pm.id ~= 0 then
+            pet_id = pm.id
+            if (not pet_name or pet_name == '') and pm.name then pet_name = pm.name end
+        end
+    end
+    if not pet_id or pet_id == 0 then return end
+    local owner_mob
+    if owner_id and owner_id ~= 0 then
+        owner_mob = windower.ffxi.get_mob_by_id(owner_id)
+    elseif owner_index and owner_index ~= 0 then
+        owner_mob = windower.ffxi.get_mob_by_index(owner_index)
+    end
+    if not owner_mob or owner_mob.is_npc ~= false then return end
+    if not owner_mob.name or owner_mob.name == '' then return end
+    local owner = (resolve_member_name and resolve_member_name(owner_mob.id, owner_mob.name)) or owner_mob.name
+    if not owner or owner == '' then return end
+    pet_ids[pet_id] = owner
+    if pet_names and pet_name and pet_name ~= '' then pet_names[pet_id] = pet_name end
+    if ff_entity_class_observe then
+        ff_entity_class_observe(pet_id, { id = pet_id, name = pet_name, is_npc = true, spawn_type = 18 })
+    end
+end
+
+ff_hover = ff_hover or {}
+ff_hover.stacks = ff_hover.stacks or 0
+ff_hover.last_pos = ff_hover.last_pos or nil
+ff_hover.last_target_id = ff_hover.last_target_id or nil
+ff_hover.active = ff_hover.active or false
+
+local HOVER_BUFF_ID, HOVER_JA_ID
+local HOVER_MOVE_THRESHOLD = 0.9
+local HOVER_HIT_MSGS = {
+    [185] = true, [187] = true, [234] = true, [236] = true,
+    [352] = true, [353] = true, [206] = true, [209] = true,
+    [264] = true, [265] = true, [576] = true, [577] = true,
+}
+
+local function ff_hover_init_ids()
+    if HOVER_BUFF_ID ~= nil then return end
+    local b = res and res.buffs and res.buffs.with and res.buffs:with('en', 'Hover Shot')
+    HOVER_BUFF_ID = (b and b.id) or false
+    local j = res and res.job_abilities and res.job_abilities.with and res.job_abilities:with('en', 'Hover Shot')
+    HOVER_JA_ID = (j and j.id) or false
+end
+
+function ff_hover_buff_id()
+    ff_hover_init_ids()
+    return HOVER_BUFF_ID or nil
+end
+
+local function ff_hover_self_pos()
+    local info = windower.ffxi.get_info()
+    if not info or not info.logged_in or info.loading then return nil end
+    local player = windower.ffxi.get_player()
+    if not player then return nil end
+    local me = windower.ffxi.get_mob_by_index(player.index)
+    if me and me.x and me.y then return { x = me.x, y = me.y } end
+    return nil
+end
+
+local function ff_hover_dist(a, b)
+    if not a or not b then return 999 end
+    local dx, dy = a.x - b.x, a.y - b.y
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+local function ff_hover_has_buff()
+    local hid = ff_hover_buff_id()
+    if not hid then return false end
+    local p = windower.ffxi.get_player()
+    if not p or not p.buffs then return false end
+    for _, b in ipairs(p.buffs) do if b == hid then return true end end
+    return false
+end
+
+function ff_hover_reset()
+    ff_hover.stacks = 0
+    ff_hover.last_pos = nil
+    ff_hover.last_target_id = nil
+end
+
+function ff_hover_set_active(on)
+    ff_hover.active = on and true or false
+    if not ff_hover.active then ff_hover_reset() end
+end
+
+function ff_hover_on_buff_wear(buff_id)
+    if ff_hover_buff_id() and buff_id == ff_hover_buff_id() then
+        ff_hover_set_active(false)
+    end
+end
+
+function ff_hover_current()
+    return ff_hover.stacks
+end
+
+function ff_hover_shot_stacks(target_id)
+    return ff_hover.stacks
+end
+
+function ff_hover_observe_shot(act, self_id)
+    ff_hover_init_ids()
+    if not act or not self_id or act.actor_id ~= self_id then return end
+    local cat = act.category
+    if cat ~= 2 and cat ~= 3 then return end
+    if not ff_hover_has_buff() then
+        if ff_hover.stacks > 0 then ff_hover_reset() end
+        ff_hover.active = false
+        return
+    end
+    ff_hover.active = true
+    local target = act.targets and act.targets[1]
+    local action = target and target.actions and target.actions[1]
+    if not action then return end
+    local is_ranged = HOVER_HIT_MSGS[action.message] and true or false
+    if ff_hover.last_target_id and ff_hover.last_target_id ~= target.id then
+        ff_hover_reset()
+    end
+    ff_hover.last_target_id = target.id
+    local pos = ff_hover_self_pos()
+    if not pos then return end
+    local moved = ff_hover_dist(ff_hover.last_pos, pos)
+    ff_hover.dbg = {
+        x = pos.x, y = pos.y,
+        px = ff_hover.last_pos and ff_hover.last_pos.x or nil,
+        py = ff_hover.last_pos and ff_hover.last_pos.y or nil,
+        moved = (ff_hover.last_pos and moved) or -1,
+        hit = is_ranged, cat = cat,
+    }
+    if cat == 2 and is_ranged then
+        if (not ff_hover.last_pos) or moved >= HOVER_MOVE_THRESHOLD then
+            if ff_hover.stacks < 25 then ff_hover.stacks = ff_hover.stacks + 1 end
+        else
+            ff_hover.stacks = 1
+        end
+    end
+    ff_hover.last_pos = pos
+end
+
+function ff_hover_dbg()
+    return ff_hover.dbg
+end
+
+ff_register_action_handler(function(act)
+    local cat = act and act.category
+    if cat ~= 2 and cat ~= 3 then return end
+    local sid = ff_self_id and ff_self_id() or nil
+    if sid then ff_hover_observe_shot(act, sid) end
+end)
+
+local function ff_hover_sync_from_player()
+    ff_hover_set_active(ff_hover_has_buff())
+end
+
+windower.register_event('gain buff', function(bid)
+    if ff_hover_buff_id() and bid == ff_hover_buff_id() then
+        ff_hover_reset()
+        ff_hover.active = true
+    end
+end)
+windower.register_event('lose buff', function(bid)
+    if ff_hover_buff_id() and bid == ff_hover_buff_id() then
+        ff_hover_set_active(false)
+    end
+end)
+windower.register_event('login', ff_hover_sync_from_player)
+ff_hover_sync_from_player()
+
 function ff_resolve_role(mob, party_jobs, pet_owner_name, is_boss)
     if is_boss then return 'boss' end
     if pet_owner_name then return 'pet' end
@@ -271,6 +477,17 @@ function ff_log_action_event(action_log, skillchain_log, run_start_time, act, op
     local aname, atype = ff_resolve_action_name_type(act, pname, party_jobs)
 
     local party_pets = build_party_pet_map(party_jobs)
+    -- Seed EXTERNAL pets the party scan can't see. opts.pet_ids is fed from the
+    -- packet-driven map (0x067/0x068) in tracker/Gnosis, which captures pets whose
+    -- owner is not in get_party() (non-party SMN avatars, PUP automatons). Without
+    -- this, every external "Ramuh"/"Automaton" has actor_pet_of=nil and collapses
+    -- under one generic name. get_party() owner names still win (merged after).
+    local pet_ids_io = opts.pet_ids
+    if pet_ids_io then
+        for pid, owner in pairs(pet_ids_io) do
+            if owner and not party_pets[pid] then party_pets[pid] = owner end
+        end
+    end
     local actor_pet_of = party_pets[act.actor_id]
     local actor_is_boss = (is_actor_boss_fn(pname) and not actor_pet_of) and true or false
     local pet_ids_out = opts.pet_ids
@@ -381,26 +598,26 @@ function ff_log_action_event(action_log, skillchain_log, run_start_time, act, op
             targets    = targets_arr,
         }
         if cast_time_ms and cast_time_ms > 0 then entry.castTimeMs = cast_time_ms end
+        -- Hover Shot stacks this ranged attack fired with (self shots only; the
+        -- caller passes it only for the local player's category-2 ranged entries).
+        if opts.hover_stacks ~= nil then entry.hoverStacks = opts.hover_stacks end
+        if opts.hover_dbg ~= nil then entry.hoverDbg = opts.hover_dbg end
         if atype == 'ws' and party_jobs[pname] then
+            -- The weaponskill has already consumed TP by the time this finish
+            -- packet lands, so the instantaneous reads (get_player vitals,
+            -- get_party mob.tp) report the post-spend remainder. The packet-driven
+            -- last_party_tp still holds the pre-spend value (its reset packet
+            -- arrives after this one), so take the HIGHEST candidate.
             local tp_val = nil
+            local function consider(v) if type(v) == 'number' and (tp_val == nil or v > tp_val) then tp_val = v end end
+            if opts.party_tp then consider(opts.party_tp[pname]) end
             local me = windower.ffxi.get_player()
-            if me and me.id == act.actor_id and me.vitals and type(me.vitals.tp) == 'number' then
-                tp_val = me.vitals.tp
-            end
-            if tp_val == nil then
-                local pty = windower.ffxi.get_party()
-                if pty then
-                    for _, m in pairs(pty) do
-                        if type(m) == 'table' and m.mob and m.mob.id == act.actor_id and type(m.mob.tp) == 'number' then
-                            tp_val = m.mob.tp
-                            break
-                        end
-                    end
+            if me and me.id == act.actor_id and me.vitals then consider(me.vitals.tp) end
+            local pty = windower.ffxi.get_party()
+            if pty then
+                for _, m in pairs(pty) do
+                    if type(m) == 'table' and m.mob and m.mob.id == act.actor_id then consider(m.mob.tp); break end
                 end
-            end
-            if tp_val == nil and opts.party_tp then
-                local cached = opts.party_tp[pname]
-                if type(cached) == 'number' then tp_val = cached end
             end
             if type(tp_val) == 'number' then
                 if tp_val < 1000 then tp_val = 1000 end

@@ -347,6 +347,18 @@ local function _do_refresh_party_pet_ids()
     end
 end
 
+-- Packet-driven pet->owner mapping. The lazy get_party() refresh above only
+-- resolves pets whose owner is a party member loaded in render range, so EXTERNAL
+-- avatars/automatons (non-party SMN/PUP) all collapse under one generic mob name
+-- (e.g. a single "Ramuh"). Pet Info (0x067) and Pet Status (0x068) are broadcast
+-- for any pet in range and carry the owner id/index directly, so we key pet->owner
+-- for externals the same way BST party pets already work. Owner is required to be
+-- a PC (is_npc == false) so enemy-owned pets are never attributed to a player.
+local function _map_pet_owner(pet_id, pet_index, owner_id, owner_index, pet_name)
+    if not enc or not enc.pet_ids then return end
+    ff_map_pet_owner(enc.pet_ids, enc.pet_names_seen, pet_id, pet_index, owner_id, owner_index, pet_name)
+end
+
 local function refresh_party_pet_ids()
     _last_lazy_pet_refresh = os.clock()
     _do_refresh_party_pet_ids()
@@ -404,6 +416,7 @@ local function open_encounter(segmentation)
     local src = detect_source(zid, zname)
     local live_only = (src == 'sortie')
     local start_os = os.time()
+    if ff_hover_reset then ff_hover_reset() end   -- new encounter = fresh Hover Shot chain
     if not live_only and ff_perf_encounter_open then ff_perf_encounter_open() end
     -- Open the shared per-instance live-overlay state. We alias its tables
     -- into enc.* below so the existing handlers (track_capture_targets, the
@@ -580,10 +593,10 @@ end)
 -- Each row carries `spawnSeq` (1-indexed per (name, id)) so the web can
 -- show "Treant #1, #2, #3, ..." or just group them again if the user wants
 -- the compact view back.
-local function derive_enemies()
+local function derive_enemies(E)
     -- 1. Sorted death timestamps per entity id (from kill_log).
     local deaths_by_id = {}
-    for _, k in ipairs(enc.kill_log or {}) do
+    for _, k in ipairs(E.kill_log or {}) do
         if k.id then
             local arr = deaths_by_id[k.id]
             if not arr then arr = {}; deaths_by_id[k.id] = arr end
@@ -609,8 +622,8 @@ local function derive_enemies()
     -- spawn-lifetime entry.
     local function target_is_enemy(t)
         local nm = t.mob
-        if not nm or enc.party_jobs[nm] ~= nil or PET_NAMES[nm] then return false end
-        if t.id and enc.pet_ids and enc.pet_ids[t.id] then return false end
+        if not nm or E.party_jobs[nm] ~= nil or PET_NAMES[nm] then return false end
+        if t.id and E.pet_ids and E.pet_ids[t.id] then return false end
         if t.petOf or t.tgtRole == 'pet' or t.tgtRole == 'pc' or t.tgtRole == 'trust' then return false end
         if not t.id then return true end
         local m = windower.ffxi.get_mob_by_id(t.id)
@@ -622,7 +635,7 @@ local function derive_enemies()
         return m.is_npc == true and m.spawn_type == FF_SPAWN_TYPE_MOB
     end
     local by = {}
-    for _, e in ipairs(enc.action_log) do
+    for _, e in ipairs(E.action_log) do
         if e.from ~= 'boss' then
             for _, t in ipairs(e.targets or {}) do
                 local nm = t.mob
@@ -656,7 +669,7 @@ local function derive_enemies()
     end
     -- Name-only kills (legacy logs without entity ids) - preserve original
     -- behavior: stamp killedAt on any name-keyed row that doesn't have one.
-    for _, k in ipairs(enc.kill_log or {}) do
+    for _, k in ipairs(E.kill_log or {}) do
         if not k.id then
             for _, row in pairs(by) do
                 if row.name == k.name and not row.killedAt then
@@ -672,12 +685,12 @@ local function derive_enemies()
     return out
 end
 
-local function build_party_list()
+local function build_party_list(E)
     local name_to_id = {}
-    for id, nm in pairs(enc.id_to_name) do name_to_id[nm] = id end
+    for id, nm in pairs(E.id_to_name) do name_to_id[nm] = id end
     if ff_entity_class_pump then ff_entity_class_pump() end
     local out = {}
-    for name, j in pairs(enc.party_jobs) do
+    for name, j in pairs(E.party_jobs) do
         local main = j.main
         if (not main or main == '?') and ff_entity_class_is_trust then
             local pid = name_to_id[name]
@@ -690,7 +703,7 @@ local function build_party_list()
             subJob    = j.sub or '',
             mainLevel = j.main_lvl or 0,
             subLevel  = j.sub_lvl or 0,
-            maxHp     = enc.party_max_hp[name] or nil,
+            maxHp     = E.party_max_hp[name] or nil,
         }
     end
     return out
@@ -699,6 +712,8 @@ end
 local function close_encounter()
     if not enc or enc._closing then return end
     enc._closing = true
+    local E = enc
+    local function _finish() if enc == E then enc = nil end end
     _do_refresh_party_pet_ids()
     ff_live_state_close()
     -- Live-only (content) encounter: it only drove the overlay - discard it, and
@@ -713,8 +728,10 @@ local function close_encounter()
     if ff_gear_result then gear_log, state_sets = ff_gear_result() end
     if ff_gear_stop then ff_gear_stop(enc.gear_token) end
     _trace.gear = _ms_since()
+    coroutine.schedule(function()
+    local enc = E
     local duration = math.max(0, math.floor(os.difftime(os.time(), enc.start_os)))
-    local enemies = derive_enemies()
+    local enemies = derive_enemies(E)
     _trace.derive = _ms_since()
     _trace.action_log_n = #enc.action_log
     _trace.enemies_n = #enemies
@@ -758,7 +775,7 @@ local function close_encounter()
                         tostring(enc.had_combat), #enc.action_log, #enemies, #(enc.kill_log or {})))
         end
         if enc.log_writer then enc.log_writer.discard() end
-        enc = nil; return
+        _finish(); return
     end
 
     local function arr(t) return (#t > 0) and t or json.null end
@@ -778,7 +795,7 @@ local function close_encounter()
         zoneLog          = arr(enc.zone_log),
         startTime        = enc.start_os,
         durationSeconds  = duration,
-        party            = build_party_list(),
+        party            = build_party_list(E),
         jobChangeLog     = arr(enc.job_change_log),
         playerIds        = next(enc.id_to_name) and (function()
             local m = {}
@@ -940,7 +957,7 @@ local function close_encounter()
             encounter.currencyStart = json.null
             encounter.currencyEnd = json.null
         end
-        enc = nil
+        _finish()
         local _enc_t0 = os.clock()
         local ok, telemetry
         if save_writer then
@@ -969,6 +986,7 @@ local function close_encounter()
         else
             gn_chat_err('Encounter save failed.')
         end
+    end, 0)
     end, 0)
 end
 
@@ -1216,6 +1234,17 @@ ff_register_action_handler(function(act)
     local lite = ff_is_local()
     if is_combat_cat then
         local combat = action_involves_enemy(act)
+        -- Hover Shot stacks for a LOCAL-player ranged attack (category 2). Self-only
+        -- (hov1 particle + buff are client-local). In a multibox tracker run the
+        -- firing box may be `lite` and skip the shared log, so stacks only land when
+        -- the box that fired is also the one logging (single box, or host == RNG).
+        local hover_stacks_for_shot = nil
+        if cat == 2 then
+            local _sid = ff_self_id and ff_self_id() or nil
+            if _sid and act.actor_id == _sid then
+                hover_stacks_for_shot = ff_hover_current()
+            end
+        end
         -- live-only encounters skip the full action log (it would be discarded);
         -- track_capture_targets still feeds the overlay (live damage / enemy ids).
         if not enc.live_only and not lite then
@@ -1230,6 +1259,8 @@ ff_register_action_handler(function(act)
                 pet_ids          = enc.pet_ids,
                 pet_names        = enc.pet_names_seen,
                 party_tp         = enc.last_party_tp,
+                hover_stacks     = hover_stacks_for_shot,
+                hover_dbg        = (hover_stacks_for_shot ~= nil and ff_hover_dbg and ff_hover_dbg()) or nil,
             })
         end
         -- Shared live-overlay accumulation: per-mob-instance damage map
@@ -1325,6 +1356,41 @@ local function _chunk_party_jobs(id, data)
         ff_log_party_hp_sample(enc.party_hp_log,
             math.floor(os.difftime(os.time(), enc.start_os)),
             resolved, hpp, pid)
+    end
+end
+
+-- Authoritative, event-driven job source. The server broadcasts a member's
+-- current Main/Sub job in 0x0DD (party member update) and 0x0DF (char update);
+-- both carry the new job the instant a member job-changes, so they correct the
+-- stale get_party()/job_cache path that misses a mid-encounter swap. A member
+-- that is out of zone sends a 0-level job, which is skipped.
+local function ff_apply_member_job(pid, pname, mjob, mjlvl, sjob, sjlvl)
+    if not pid or pid <= 0 then return end
+    if not mjob or mjob == 0 then return end
+    if not mjlvl or mjlvl == 0 then return end
+    local main = JOB_MAP[mjob] or tostring(mjob)
+    local sub  = (sjob and sjob ~= 0) and (JOB_MAP[sjob] or tostring(sjob)) or ''
+    local sjl  = sjlvl or 0
+    local prev = job_cache[pid]
+    local changed = not (prev and prev.main == main and prev.main_lvl == mjlvl and prev.sub == sub and prev.sub_lvl == sjl)
+    if changed then
+        job_cache[pid] = { name = pname or (prev and prev.name), main = main, main_lvl = mjlvl, sub = sub, sub_lvl = sjl, seen = os.time() }
+        job_cache_dirty = true
+    else
+        prev.seen = os.time()
+        if pname and not prev.name then prev.name = pname end
+    end
+    if enc and enc.party_jobs then
+        local name = (resolve_member_name and resolve_member_name(pid, pname)) or pname
+        if not name and enc.id_to_name then name = enc.id_to_name[pid] end
+        if name then
+            local cur = enc.party_jobs[name]
+            if changed or not (cur and cur.main == main and cur.main_lvl == mjlvl and cur.sub == sub and cur.sub_lvl == sjl) then
+                reconcile_enc(pid, name)
+                enc.party_jobs[name] = { main = main, main_lvl = mjlvl, sub = sub, sub_lvl = sjl }
+                log_party_job_changes()
+            end
+        end
     end
 end
 
@@ -1450,6 +1516,57 @@ local function _chunk_misc(id, data)
 
     if id == 0x076 then
         ff_log_party_buffs(enc.buff_log, enc.recent_buff_ev, enc.party_buff_state, enc.start_os, data, enc.party_jobs, enc.id_to_name)
+    end
+
+    -- Pet Info (0x067): Pet Index @0x06, Pet ID @0x08, Owner Index @0x0C. Type 3
+    -- (low 6 bits of the mask byte) identifies a pet + its owner. Resolve owner via
+    -- index -> PC.
+    if id == 0x067 then
+        local mtype     = bit.band(data:unpack('C', 0x04 + 1) or 0, 0x3F)
+        if mtype == 3 then
+            local pet_index = data:unpack('H', 0x06 + 1)
+            local pet_id    = data:unpack('I', 0x08 + 1)
+            local owner_idx = data:unpack('H', 0x0C + 1)
+            _map_pet_owner(pet_id, pet_index, nil, owner_idx, nil)
+        end
+        return
+    end
+
+    -- Pet Status (0x068): Owner ID @0x08, Pet Index @0x0C. Broadcast whenever any
+    -- pet in range acts / changes vitals or target - covers EXTERNAL pets whose
+    -- owner is not in our party (the lazy party refresh misses those).
+    if id == 0x068 then
+        local owner_id  = data:unpack('I', 0x08 + 1)
+        local pet_index = data:unpack('H', 0x0C + 1)
+        _map_pet_owner(nil, pet_index, owner_id, nil, nil)
+        return
+    end
+
+    -- Party Member Update (0x0DD): ID @0x04, Main job @0x22, Sub job @0x24,
+    -- Name @0x28. Sent on party composition / job change.
+    if id == 0x0DD then
+        local pid   = data:unpack('I', 0x04 + 1)
+        local mjob  = data:unpack('C', 0x22 + 1)
+        local mjlvl = data:unpack('C', 0x23 + 1)
+        local sjob  = data:unpack('C', 0x24 + 1)
+        local sjlvl = data:unpack('C', 0x25 + 1)
+        local pname = nil
+        if #data > 0x28 then pname = (data:sub(0x28 + 1):gsub('%z.*', '')) end
+        if pname == '' then pname = nil end
+        ff_apply_member_job(pid, pname, mjob, mjlvl, sjob, sjlvl)
+        return
+    end
+
+    -- Char Update (0x0DF): ID @0x04, Main job @0x20, Sub job @0x22. Rides on the
+    -- member's HP/TP stream so the job self-corrects within a tick of a swap.
+    if id == 0x0DF then
+        local pid   = data:unpack('I', 0x04 + 1)
+        local mjob  = data:unpack('C', 0x20 + 1)
+        local mjlvl = data:unpack('C', 0x21 + 1)
+        local sjob  = data:unpack('C', 0x22 + 1)
+        local sjlvl = data:unpack('C', 0x23 + 1)
+        ff_apply_member_job(pid, nil, mjob, mjlvl, sjob, sjlvl)
+        return
     end
 
     if id == 0x000E then
@@ -1774,7 +1891,7 @@ windower.register_event('zone change', function()
     -- happens we re-point enc.zone_id / enc.zone_name to the NEW zone so
     -- subsequent log entries get the right area, AND we append to zone_log
     -- so the desktop history can surface every zone the session touched.
-    if enc then
+    if enc and not enc._closing then
         local zid = current_zone_id()
         local zname = zone_name_for(zid)
         if zid and (enc.zone_id ~= zid) then

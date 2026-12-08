@@ -1,6 +1,6 @@
 _addon.name = 'Gnosis'
 _addon.author = 'Noirblanc'
-_addon.version = '0.3.0'
+_addon.version = '0.3.1'
 _addon.commands = {'gnosis', 'gn'}
 
 dofile(windower.addon_path .. 'libs/perf.lua')
