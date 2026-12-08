@@ -1,8 +1,8 @@
 {
   "addon": {
-    "version": "0.0.35",
-    "url": "https://github.com/suspiciousman3187/Alexandria/releases/download/v0.0.39/Alexandria-addon-0.0.35.zip",
-    "sha256": "d7b3aca87b11a99e014311bb29c0e7a2e05eb70e4ffb13fd642658cee1d61f28",
-    "notes": "# New\n\n### Consolidate\n* Added an Offline toggle button to filter offline items.\n\n# Bugfixes\n* Fixed an issue where picking up an item manually would cause the Reforge queue to not be cancel/resumable.\n* Fixed an issue where clicking on tooltips in Storage Slips would sometimes cause the tooltip to collapse before updating (Show Bags, etc.).\n* Fixed an issue where Skirmish augments were not properly saved in some scenarios.\n* Fixed an issue wherein listings that sold or expired would not properly show as finished.\n"
+    "version": "0.0.36",
+    "url": "https://github.com/suspiciousman3187/Alexandria/releases/download/v0.0.40/Alexandria-addon-0.0.36.zip",
+    "sha256": "e96263e1a2ccfc0e0812e5d0cb62251b8c6c79126b5653ea2f917c6bb5fc8ca0",
+    "notes": "# Bugfixes\n* Fixed an issue where some item icon images would show as pixelated or glitched out.\n* Fixed an issue where using apostrophe would not work properly with findAll.\n* Fixed an issue where the shop window would not close properly when moving out of range with Experimental mode off.\n* Fixed an issue where some POLSendable items would not be shown as deliverable in some scenarios.\n* Fixed an issue where Alexandria would still try to open the Auction House even when in the Mog Garden.\n* Fixed an issue where the Curio Moogle Shop would not be detected properly in some scenarios.\n* Fixed an issue where some Augments would not be kept despite setting Alexandria to keep them.\n* Fixed an issue where Alexandria would not properly hide the shop window during Curio.\n* Fixed an issue where the Organize function would sometimes take multiple tries to completely organize the inventory.\n"
   }
 }
