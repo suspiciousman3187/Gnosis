@@ -254,6 +254,7 @@ function ff_map_pet_owner(pet_ids, pet_names, pet_id, pet_index, owner_id, owner
     if ff_entity_class_observe then
         ff_entity_class_observe(pet_id, { id = pet_id, name = pet_name, is_npc = true, spawn_type = 18 })
     end
+    return pet_id
 end
 
 ff_hover = ff_hover or {}
@@ -967,13 +968,19 @@ function ff_log_battle_message_raw(battle_msg_raw, raw_state, run_start_time, da
     return true
 end
 
-function ff_log_pet_snapshot(pet_log, run_start_time, state_table, owner, pet)
+-- Keep owner names at the top level for name reconciliation. Each poll builds
+-- a fresh state so an ID seen again after a gap gets a new initial sample.
+function ff_log_pet_snapshot(pet_log, run_start_time, state_table, owner, pet, previous)
     if not run_start_time or not owner or owner == '' or not pet or not pet.name or pet.name == '' then
         return false
     end
+    local id = pet.id and pet.id ~= 0 and tostring(pet.id) or ('name:' .. pet.name)
+    local pets = state_table[owner] or {}
+    state_table[owner] = pets
     local key = pet.name .. ':' .. tostring(pet.hpp)
-    if state_table[owner] == key then return false end
-    state_table[owner] = key
+    local last = pets[id] or (previous and previous[owner] and previous[owner][id])
+    pets[id] = key
+    if last == key then return false end
     table.insert(pet_log, {
         elapsed = math.floor(os.difftime(os.time(), run_start_time)),
         owner   = owner,
@@ -981,6 +988,41 @@ function ff_log_pet_snapshot(pet_log, run_start_time, state_table, owner, pet)
         hpp     = pet.hpp,
     })
     return true
+end
+
+-- Poll current party pets separately from the ownership history used for
+-- actions. A packet may arrive between the last poll and a replacement.
+-- Do not let it turn the previous party pet into a packet-only companion.
+function ff_poll_pet_snapshots(enc, party_pets, owner, pet)
+    local current, primary = {}, {}
+    local function sample(name, mob)
+        ff_log_pet_snapshot(enc.pet_log, enc.start_os, current, name, mob, enc.last_pet_state)
+    end
+    if owner and owner ~= '' and pet and pet.name and pet.name ~= '' then
+        sample(owner, pet)
+        if pet.id and pet.id ~= 0 then primary[pet.id] = owner end
+    end
+    for pid, mob in pairs(party_pets) do
+        if not primary[pid] then
+            primary[pid] = enc.pet_ids[pid]
+            sample(primary[pid], mob)
+        end
+    end
+    for pid in pairs(enc.packet_pet_ids) do
+        local name = enc.pet_ids[pid]
+        if primary[pid] or enc.last_party_pet_ids[pid] == name then
+            enc.packet_pet_ids[pid] = nil
+        else
+            local mob = windower.ffxi.get_mob_by_id(pid)
+            if mob and mob.id == pid and mob.name and mob.name ~= '' then
+                sample(name, mob)
+            else
+                enc.packet_pet_ids[pid] = nil
+            end
+        end
+    end
+    enc.last_party_pet_ids = primary
+    enc.last_pet_state = current
 end
 
 function ff_log_boss_hp_sample(boss_hp_log, elapsed, name, hpp, id)
