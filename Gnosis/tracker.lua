@@ -306,7 +306,7 @@ ff_entity_class_subscribe(function(pid, new_class, prev_class)
 end)
 
 local _last_lazy_pet_refresh = 0
-local function _do_refresh_party_pet_ids()
+local function _do_refresh_party_pet_ids(current_pets)
     if not enc or not enc.pet_ids then return end
     local pt = windower.ffxi.get_party()
     if not pt then return end
@@ -319,6 +319,7 @@ local function _do_refresh_party_pet_ids()
                 if pet and pet.id and pet.id ~= 0 then
                     local owner = (resolve_member_name and resolve_member_name(v.id, v.name)) or v.name
                     enc.pet_ids[pet.id] = owner
+                    if current_pets then current_pets[pet.id] = pet end
                     if pet.name and pet.name ~= '' then enc.pet_names_seen[pet.id] = pet.name end
                     if ff_entity_class_observe then
                         local class_tbl = { id = pet.id, name = pet.name, is_npc = true, spawn_type = 18 }
@@ -337,6 +338,7 @@ local function _do_refresh_party_pet_ids()
             if pet and pet.id and pet.id ~= 0 then
                 local owner = (resolve_member_name and resolve_member_name(self_p.id, self_p.name)) or self_p.name
                 enc.pet_ids[pet.id] = owner
+                if current_pets then current_pets[pet.id] = pet end
                 if pet.name and pet.name ~= '' then enc.pet_names_seen[pet.id] = pet.name end
                 if ff_entity_class_observe then
                     local class_tbl = { id = pet.id, name = pet.name, is_npc = true, spawn_type = 18 }
@@ -356,12 +358,13 @@ end
 -- a PC (is_npc == false) so enemy-owned pets are never attributed to a player.
 local function _map_pet_owner(pet_id, pet_index, owner_id, owner_index, pet_name)
     if not enc or not enc.pet_ids then return end
-    ff_map_pet_owner(enc.pet_ids, enc.pet_names_seen, pet_id, pet_index, owner_id, owner_index, pet_name)
+    local pid = ff_map_pet_owner(enc.pet_ids, enc.pet_names_seen, pet_id, pet_index, owner_id, owner_index, pet_name)
+    if pid and not enc.live_only and not cfg.lightweight then enc.packet_pet_ids[pid] = true end
 end
 
-local function refresh_party_pet_ids()
+local function refresh_party_pet_ids(current_pets)
     _last_lazy_pet_refresh = os.clock()
-    _do_refresh_party_pet_ids()
+    _do_refresh_party_pet_ids(current_pets)
 end
 
 local LAZY_PET_REFRESH_INTERVAL = 0.2
@@ -499,6 +502,8 @@ local function open_encounter(segmentation)
         dead_members       = {},   -- party-death edge state
         seen_alive         = {},
         last_pet_state     = {},
+        last_party_pet_ids = {},   -- previous poll's primary pet ID -> owner
+        packet_pet_ids     = {},   -- candidates not yet covered by the party pet scan
         last_pos           = {},   -- name/'@self' -> last logged position (movement dedup)
         pool_drops         = {},   -- treasure pool Index -> drop_log entry (0x0D2↔0x0D3 correlation)
         recent_pool_names  = {},   -- item name -> elapsed of last 0x0D2 insert (suppresses dup "Obtained:" text on the looter's box)
@@ -1948,12 +1953,13 @@ windower.register_event('prerender', ff_perf_event('prerender', function()
         ff_entity_class_pump()
         sync_party_jobs(enc.party_jobs)  -- pick up jobs that synced after open
         log_party_job_changes()          -- record any mid-encounter job swaps
-        refresh_party_pet_ids()           -- catch any pet just (un)summoned
-        save_job_cache()  -- persist newly-learned jobs promptly (no-op when clean)
-        local elapsed = math.floor(os.difftime(os.time(), enc.start_os))
         -- Lightweight mode keeps death detection but drops the HP/TP/position
         -- timeline sampling (the bulk of per-run memory).
         local record_samples = not enc.live_only and not cfg.lightweight
+        local current_pets = record_samples and {} or nil
+        refresh_party_pet_ids(current_pets)
+        save_job_cache()  -- persist newly-learned jobs promptly (no-op when clean)
+        local elapsed = math.floor(os.difftime(os.time(), enc.start_os))
         -- Position-only sub-gate: independent of `lightweight`, lets users keep
         -- HP/TP curves while dropping just the Map data. Hides the Map tab in
         -- reports automatically (position_log empty = no Map).
@@ -2045,17 +2051,8 @@ windower.register_event('prerender', ff_perf_event('prerender', function()
                 end
             end
             local pet = windower.ffxi.get_mob_by_target and windower.ffxi.get_mob_by_target('pet')
-            if me and me.name and pet then
-                ff_log_pet_snapshot(enc.pet_log, enc.start_os, enc.last_pet_state, me.name, pet)
-            end
-            if enc.pet_ids then
-                for pid, owner in pairs(enc.pet_ids) do
-                    local pmob = windower.ffxi.get_mob_by_id(pid)
-                    if pmob and pmob.name and pmob.name ~= '' then
-                        ff_log_pet_snapshot(enc.pet_log, enc.start_os, enc.last_pet_state, owner, pmob)
-                    end
-                end
-            end
+            local owner = pet and me and ((resolve_member_name and resolve_member_name(me.id, me.name)) or me.name)
+            ff_poll_pet_snapshots(enc, current_pets, owner, pet)
         end
     end
 end))
