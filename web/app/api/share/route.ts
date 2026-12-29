@@ -32,7 +32,7 @@ export async function GET() {
       maxBytes: MAX_BYTES,
       maxDecompressedBytes: MAX_DECOMPRESSED_BYTES,
     },
-    { headers: { ...CORS_HEADERS, 'Cache-Control': 'public, max-age=60' } },
+    { headers: { ...CORS_HEADERS, 'Cache-Control': 'public, max-age=60, s-maxage=86400' } },
   );
 }
 

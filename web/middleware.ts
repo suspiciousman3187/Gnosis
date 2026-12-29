@@ -29,7 +29,9 @@ export async function middleware(request: NextRequest) {
     }
   );
 
-  const { data: { user } } = await supabase.auth.getUser();
+  // No Supabase session cookie means no user: skip the auth client and its network call.
+  const hasSession = request.cookies.getAll().some(({ name }) => name.startsWith('sb-') && name.includes('-auth-token'));
+  const user = hasSession ? (await supabase.auth.getUser()).data.user : null;
 
   const { pathname } = request.nextUrl;
   const isAuthRoute = pathname.startsWith('/login') || pathname.startsWith('/register');
@@ -51,5 +53,6 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|api).*)'],
+  // Static files (including the desktop/addon update manifests) must never invoke middleware.
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|api|(?:updates|alexandria|buffs|icons|maps|res)/|[^/]+\\.(?:webp|jpg|png|svg|ico|txt|xml|php)$).*)'],
 };
