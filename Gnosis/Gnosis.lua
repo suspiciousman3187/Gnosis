@@ -504,7 +504,7 @@ SKILLCHAIN_NAMES = setmetatable({}, {
 })
 
 -- Pet snapshots, silently gathered at 1 Hz (no UI yet). {elapsed, owner, pet, hpp, tp, target}
-last_pet_state = {}            -- [owner] = 'petname:hpp' to dedup unchanged samples
+last_pet_state = {}            -- [owner][pet ID] = 'petname:hpp' to dedup unchanged samples
 -- Battle messages of interest beyond buffs: spell resists and interrupted casts.
 
 -- Resolve Absorb-TP spell ID from resources (used for action packet detection)
@@ -1741,9 +1741,9 @@ ff_register_outgoing_chunk_handler(function(id, data, modified, injected, blocke
             -- pets aren't reliably reachable without scanning the full mob array.
             local owner = self_name()
             local pet = windower.ffxi.get_mob_by_target and windower.ffxi.get_mob_by_target('pet')
-            if owner and pet then
-                ff_log_pet_snapshot(sortie_enc.pet_log, sortie_start_time, last_pet_state, owner, pet)
-            end
+            local current = {}
+            ff_log_pet_snapshot(sortie_enc.pet_log, sortie_start_time, current, owner, pet, last_pet_state)
+            last_pet_state = current
         end
     end
 end)
